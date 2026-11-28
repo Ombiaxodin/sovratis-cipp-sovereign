@@ -36,12 +36,12 @@ export const getHelpLinks = (pathname = "") => [
   {
     id: "bug-report",
     name: "Report Bug",
-    href: "https://github.com/CyberDrain/CIPP/issues/new?template=bug.yml",
+    href: "https://github.com/Ombiaxodin/sovratis-cipp-sovereign/issues/new?template=bug.yml",
   },
   {
     id: "feature-request",
     name: "Request Feature",
-    href: "https://github.com/CyberDrain/CIPP/issues/new?template=feature.yml",
+    href: "https://github.com/Ombiaxodin/sovratis-cipp-sovereign/issues/new?template=feature.yml",
   },
   {
     id: "discord",
