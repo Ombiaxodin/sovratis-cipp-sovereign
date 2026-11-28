@@ -1,0 +1,156 @@
+name: "Sovratis: Release, build and deploy"
+
+# Publishing a GitHub Release runs: tests -> image build in ACR -> deploy to the Web App (with approval) ->
+# health check -> automatic rollback to the previous image if the new one is unhealthy.
+#
+# Azure access uses OIDC (federated credential): no client secret or PAT is stored in GitHub.
+# One-time setup: docs-sovratis/Runbook-Release-Pipeline.md
+#
+# Required repository VARIABLES (Settings > Secrets and variables > Actions > Variables):
+#   ACR_NAME, WEBAPP_NAME, WEBAPP_RESOURCE_GROUP
+# Required repository SECRETS (identifiers only, not credentials): AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID
+# Optional variables: HEALTH_PATH (default /api/PublicPing), DOTNET_REGISTRY, CRAFT_BASE
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Image tag to build and deploy (for example 1.0.0-sov.2)"
+        required: true
+      deploy:
+        description: "Deploy after building"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sovratis-release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    # Pre-releases never ship; a missing/blank value must not evaluate truthy.
+    if: ${{ github.event_name == 'workflow_dispatch' || !github.event.release.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pester (Sovratis suites)
+        shell: pwsh
+        run: |
+          Install-Module Pester -MinimumVersion 5.5 -Force -Scope CurrentUser -SkipPublisherCheck
+          Import-Module Pester -MinimumVersion 5.5
+          $c = New-PesterConfiguration
+          $c.Run.Path = @('backend/Tests/SovratisCrypto', 'backend/Tests/SovratisCloud')
+          $c.Run.Exit = $true
+          $c.Output.Verbosity = 'Normal'
+          Invoke-Pester -Configuration $c
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    # No approvals here; the environment exists only so Azure can trust a federated credential for it.
+    environment: build
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute tag
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ "$EVENT_NAME" = "release" ]; then TAG="${GITHUB_REF_NAME#v}"; else TAG="$INPUT_TAG"; fi
+          case "$TAG" in *[!A-Za-z0-9._-]*) echo "Tag contains invalid characters"; exit 1;; esac
+          if [ -z "$TAG" ] || [ "$TAG" = "latest" ]; then echo "Immutable tag required (not empty, not 'latest')"; exit 1; fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "image=${{ vars.ACR_NAME }}.azurecr.io/sovratis-cipp:$TAG" >> "$GITHUB_OUTPUT"
+          echo "build_date=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # The image is built inside ACR (az acr build), so the runner needs no Docker daemon and the
+      # build output never leaves your registry.
+      - name: Build image in ACR
+        run: |
+          az acr build \
+            --registry "${{ vars.ACR_NAME }}" \
+            --image "sovratis-cipp:${{ steps.meta.outputs.tag }}" \
+            --file build/Dockerfile.release \
+            --build-arg "APP_VERSION=${{ steps.meta.outputs.tag }}" \
+            --build-arg "COMMIT_SHA=${{ github.sha }}" \
+            --build-arg "IMAGE_TAG=${{ steps.meta.outputs.tag }}" \
+            --build-arg "BUILD_DATE=${{ steps.meta.outputs.build_date }}" \
+            --build-arg "DOTNET_REGISTRY=${{ vars.DOTNET_REGISTRY || 'ghcr.io/cyberdrain' }}" \
+            --build-arg "CRAFT_BASE=${{ vars.CRAFT_BASE || 'ghcr.io/cyberdrain/craft:latest' }}" \
+            .
+
+  deploy:
+    needs: build
+    if: ${{ github.event_name == 'release' || inputs.deploy }}
+    runs-on: ubuntu-latest
+    # Configure "Required reviewers" on this environment to get a manual approval gate before production.
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Remember the current image (for rollback)
+        id: previous
+        run: |
+          PREV=$(az webapp config show --name "${{ vars.WEBAPP_NAME }}" --resource-group "${{ vars.WEBAPP_RESOURCE_GROUP }}" --query linuxFxVersion -o tsv)
+          echo "linux_fx=$PREV" >> "$GITHUB_OUTPUT"
+          echo "Currently running: $PREV"
+
+      - name: Switch the Web App to the new image
+        run: |
+          az webapp config container set \
+            --name "${{ vars.WEBAPP_NAME }}" --resource-group "${{ vars.WEBAPP_RESOURCE_GROUP }}" \
+            --container-image-name "${{ needs.build.outputs.image }}" \
+            --container-registry-url "https://${{ vars.ACR_NAME }}.azurecr.io"
+          az webapp restart --name "${{ vars.WEBAPP_NAME }}" --resource-group "${{ vars.WEBAPP_RESOURCE_GROUP }}"
+
+      - name: Health check
+        id: health
+        run: |
+          HOST=$(az webapp show --name "${{ vars.WEBAPP_NAME }}" --resource-group "${{ vars.WEBAPP_RESOURCE_GROUP }}" --query defaultHostName -o tsv)
+          URL="https://$HOST${{ vars.HEALTH_PATH || '/api/PublicPing' }}"
+          echo "Checking $URL"
+          for i in $(seq 1 30); do
+            CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$URL" || true)
+            echo "attempt $i: HTTP $CODE"
+            if [ "$CODE" = "200" ]; then exit 0; fi
+            sleep 20
+          done
+          echo "Health check failed"; exit 1
+
+      - name: Roll back to the previous image
+        if: ${{ failure() && steps.health.conclusion == 'failure' && startsWith(steps.previous.outputs.linux_fx, 'DOCKER|') }}
+        run: |
+          PREV_IMAGE="${{ steps.previous.outputs.linux_fx }}"; PREV_IMAGE="${PREV_IMAGE#DOCKER|}"
+          az webapp config container set \
+            --name "${{ vars.WEBAPP_NAME }}" --resource-group "${{ vars.WEBAPP_RESOURCE_GROUP }}" \
+            --container-image-name "$PREV_IMAGE"
+          az webapp restart --name "${{ vars.WEBAPP_NAME }}" --resource-group "${{ vars.WEBAPP_RESOURCE_GROUP }}"
+          echo "Rolled back to $PREV_IMAGE"

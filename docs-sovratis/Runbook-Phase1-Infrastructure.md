@@ -27,7 +27,7 @@ Two independent keys protect two layers (the "double key"): `sov-kek` guards the
 | Item | Detail |
 |---|---|
 | Azure CLI | 2.60 or newer, `az login` done. For a sovereign cloud run `az cloud set --name <cloud>` first. |
-| Function App | Exists, **system-assigned identity enabled** (`az functionapp identity assign`). |
+| App | The CIPP-NG **Web App for Containers** (not a Function App) exists, **system-assigned identity enabled** (`az webapp identity assign`). Parameter `-FunctionAppName` (alias `-AppName`) takes its name. |
 | Operator rights | Owner or (Contributor + User Access Administrator) on the resource group; permission to read Entra object IDs. |
 | HSM administrators | 1+ Entra object IDs (use a group-backed break-glass principal). Set at creation. |
 | Custodians | **3 or more** people, each generating an RSA key pair and a certificate (`.cer`) on their own machine. Private keys never leave them. Quorum 2 [?: confirm documented minimums]. |

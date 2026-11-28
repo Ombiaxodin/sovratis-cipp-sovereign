@@ -24,7 +24,7 @@
     to confirm on the first run; the script prints them as it goes. See docs-sovratis/Runbook-Phase1-Infrastructure.md.
 
 .PARAMETER FunctionAppName
-    The CIPP Function App. It must already exist and have a SYSTEM-ASSIGNED managed identity enabled.
+    The CIPP-NG Web App (container). It must already exist and have a SYSTEM-ASSIGNED managed identity enabled.
 
 .PARAMETER HsmAdministratorObjectIds
     Entra object IDs that become Managed HSM administrators at creation (at least one; use a break-glass
@@ -45,7 +45,8 @@ param(
     [Parameter(Mandatory)][string]$Location,
     # 3-11 lowercase letters/digits. Names: <prefix>-hsm, <prefix>-rdk (vault), <prefix>st (storage), <prefix>-stid (identity).
     [Parameter(Mandatory)][ValidatePattern('^[a-z][a-z0-9]{2,10}$')][string]$NamePrefix,
-    [Parameter(Mandatory)][string]$FunctionAppName,
+    # The CIPP-NG host is a Linux Web App for Containers (kind app,linux,container), not a Function App.
+    [Parameter(Mandatory)][Alias('AppName')][string]$FunctionAppName,
     [string]$FunctionAppResourceGroup,
     [Parameter(Mandatory)][string[]]$HsmAdministratorObjectIds,
 
@@ -134,9 +135,9 @@ foreach ($Provider in 'Microsoft.KeyVault', 'Microsoft.Storage', 'Microsoft.Mana
 $OperatorOid = (Invoke-Az ad signed-in-user show --query id -AllowFailure)
 if (-not $OperatorOid) { Note 'Could not resolve the signed-in user object id (service principal login?). Operator grants for -ProvisionRootKey will be skipped.' }
 
-$Function = Invoke-Az functionapp show --name $FunctionAppName --resource-group $FunctionAppResourceGroup
+$Function = Invoke-Az webapp show --name $FunctionAppName --resource-group $FunctionAppResourceGroup
 $AppOid = $Function.identity.principalId
-if (-not $AppOid) { throw "Function App '$FunctionAppName' has no system-assigned managed identity. Enable it first: az functionapp identity assign -n $FunctionAppName -g $FunctionAppResourceGroup" }
+if (-not $AppOid) { throw "Web App '$FunctionAppName' has no system-assigned managed identity. Enable it first: az webapp identity assign -n $FunctionAppName -g $FunctionAppResourceGroup" }
 Done "Function App identity $AppOid"
 
 # ---------------------------------------------------------------- 1. RG + storage identity
@@ -252,7 +253,7 @@ $KekRef = "$HsmUri/keys/$KekName"
 $Settings = @("SOVRATIS_ENC_PROVIDER=AzureManagedHsm", "SOVRATIS_KEK_REF=$KekRef", "SOVRATIS_RDK_VAULT=$VaultName", 'SOVRATIS_ENC_MODE=Enforce')
 if ($ConfigureFunctionAppSettings) {
     if ($PSCmdlet.ShouldProcess($FunctionAppName, 'Set SOVRATIS_* app settings (restarts the app)')) {
-        $null = Invoke-Az functionapp config appsettings set --name $FunctionAppName --resource-group $FunctionAppResourceGroup --settings @Settings
+        $null = Invoke-Az webapp config appsettings set --name $FunctionAppName --resource-group $FunctionAppResourceGroup --settings @Settings
         Done 'settings applied'
     }
 } else { Write-Host "  Not applied (-ConfigureFunctionAppSettings not set). Settings:`n   $($Settings -join "`n   ")" }
