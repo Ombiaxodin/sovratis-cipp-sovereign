@@ -49,10 +49,10 @@
       }
     },
     "hsmAdministratorObjectIds": {
-      "type": "array",
-      "minLength": 1,
+      "type": "string",
+      "minLength": 36,
       "metadata": {
-        "description": "Entra object IDs that become Managed HSM administrators at creation (JSON list). Cannot be changed through ARM later."
+        "description": "Entra object ID(s) that become Managed HSM administrators at creation. One GUID, or several separated by commas. Cannot be changed through ARM later."
       }
     },
     "keyPlanePublicNetworkAccess": {
@@ -135,7 +135,7 @@
       },
       "properties": {
         "tenantId": "[subscription().tenantId]",
-        "initialAdminObjectIds": "[parameters('hsmAdministratorObjectIds')]",
+        "initialAdminObjectIds": "[split(replace(parameters('hsmAdministratorObjectIds'), ' ', ''), ',')]",
         "enableSoftDelete": true,
         "softDeleteRetentionInDays": "[parameters('softDeleteRetentionDays')]",
         "enablePurgeProtection": true,

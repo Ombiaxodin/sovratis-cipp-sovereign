@@ -46,9 +46,9 @@ param updateKeyVaultSecrets bool = true
 @maxLength(11)
 param namePrefix string
 
-@description('Entra object IDs that become Managed HSM administrators at creation. Use a break-glass group-backed principal. Cannot be changed through ARM later.')
-@minLength(1)
-param hsmAdministratorObjectIds array
+@description('Entra object ID(s) that become Managed HSM administrators at creation. One GUID, or several separated by commas. (Text, not an array: the portal form passes array parameters as strings.) Cannot be changed through ARM later.')
+@minLength(36)
+param hsmAdministratorObjectIds string
 
 @description('Public network access for the Managed HSM and the key-plane vault. Move to Disabled once private endpoints exist.')
 @allowed([
@@ -109,7 +109,7 @@ resource hsm 'Microsoft.KeyVault/managedHSMs@2023-07-01' = {
   }
   properties: {
     tenantId: subscription().tenantId
-    initialAdminObjectIds: hsmAdministratorObjectIds
+    initialAdminObjectIds: split(replace(hsmAdministratorObjectIds, ' ', ''), ',')
     enableSoftDelete: true
     softDeleteRetentionInDays: softDeleteRetentionDays
     enablePurgeProtection: true

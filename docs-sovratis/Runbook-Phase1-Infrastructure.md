@@ -31,7 +31,7 @@ Two independent keys protect two layers (the "double key"): `sov-kek` guards the
 # (the portal editor rejects .bicep). That JSON was translated by hand from the Bicep; to regenerate it from the Bicep:
 az bicep build --file deployment/sovratis-deploy.bicep
 az deployment group what-if -g <rg> --template-file deployment/sovratis-deploy.bicep `
-    --parameters namePrefix=sovprod hsmAdministratorObjectIds='["<oid>"]'
+    --parameters namePrefix=sovprod hsmAdministratorObjectIds='<oid>'
 ```
 
 It does **not** replace the script. Three things cannot be done in a template, so run the script **once** afterwards (it skips everything the template created; use the same `-NamePrefix`, the same resource group, `-FunctionAppName` = output `webAppName`):
