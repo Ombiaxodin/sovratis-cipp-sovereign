@@ -28,6 +28,10 @@ function Unprotect-SovratisEntity {
         if ($null -eq $Entity) { return }
         # An array passed by parameter (not piped) must be processed per element, never as one object.
         if ($Entity -is [System.Collections.IList]) { foreach ($Item in $Entity) { $Item | & $MyInvocation.MyCommand -Table $Table }; return }
+        # A hashtable that arrives through the pipeline is wrapped in a PSObject. AzBobbyTables validates
+        # PartitionKey/RowKey through that wrapper and rejects it, so always hand on the bare dictionary.
+        $Base = $Entity.PSObject.BaseObject
+        if ($Base -is [System.Collections.IDictionary]) { $Entity = $Base }
         $IsDict = $Entity -is [System.Collections.IDictionary]
         $IsObject = $Entity -is [pscustomobject]
         if (-not $Active -or $Entity -is [string] -or $Entity -is [ValueType] -or -not ($IsDict -or $IsObject)) { $Entity; return }
