@@ -22,6 +22,26 @@ Audience: the engineer/operator provisioning the target environment, plus the HS
 
 Two independent keys protect two layers (the "double key"): `sov-kek` guards the application-layer root key; `sov-storage-cmk` guards storage-layer encryption. The Function App can use only `sov-kek`, and can only read the RDK vault, so it cannot create or replace root keys.
 
+## 1a. Shortcut: create most of it with the template
+
+[deployment/sovratis-deploy.bicep](../deployment/sovratis-deploy.bicep) creates, in one deployment: web app, plan, CIPP key vault, **Managed HSM (unactivated), key-plane vault, storage account with account-scoped table key, storage identity, the read-only role for the web app, and all `SOVRATIS_*` app settings** (including `AzureWebJobsStorage` on the new account). Use it instead of `cipp-deploy.json`:
+
+```powershell
+az bicep build --file deployment/sovratis-deploy.bicep          # produces deployment/sovratis-deploy.json for the portal
+az deployment group what-if -g <rg> --template-file deployment/sovratis-deploy.bicep `
+    --parameters namePrefix=sovprod hsmAdministratorObjectIds='["<oid>"]'
+```
+
+It does **not** replace the script. Three things cannot be done in a template, so run the script **once** afterwards (it skips everything the template created; use the same `-NamePrefix`, the same resource group, `-FunctionAppName` = output `webAppName`):
+
+1. HSM activation: a Security Domain quorum ceremony with human custodians.
+2. HSM keys and Managed HSM *local* RBAC: data plane, and keys need an activated HSM.
+3. The first Root Data Key.
+
+After the script, optionally redeploy the template with `enableStorageCmk=true` (instead of the script's own CMK step) and **keep it true on every later deployment**, or the storage encryption resets to Microsoft-managed keys. The template has not been compiled or deployed yet; build and run `what-if` first.
+
+---
+
 ## 2. Before you start
 
 | Item | Detail |
