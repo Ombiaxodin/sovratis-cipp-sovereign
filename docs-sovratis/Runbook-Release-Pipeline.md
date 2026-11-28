@@ -1,5 +1,17 @@
 # Release pipeline: GitHub Release to Azure
 
+There are **two** ways to ship a version. Pick one per environment:
+
+| | A. GHCR (simple, in use) | B. ACR pipeline (this document) |
+|---|---|---|
+| Trigger | Publish a GitHub Release (not a pre-release) | Same |
+| Workflow | upstream `release-container.yml` builds `ghcr.io/ombiaxodin/sovratis-cipp-sovereign:<version>` and `:latest` | `sovratis-release.yml` builds in **your** ACR |
+| Deploy | Manual: web app > Deployment Center (image tag) > Save > Restart, or template `containerImage` | Automatic after approval, with health check and rollback |
+| Needs | Public package (or registry credentials on the web app) | OIDC identity, ACR, variables below |
+| Azure setup | None | Sections 1 to 3 below |
+
+Path A is what the current environment uses; see [deployment/README.md](../deployment/README.md). **Keep `sovratis-release.yml` disabled** (Actions > workflow > Disable) until path B is configured, otherwise every Release produces a failing run. Both workflows start on the same Release event.
+
 Workflow: [.github/workflows/sovratis-release.yml](../.github/workflows/sovratis-release.yml)
 
 Publishing a GitHub Release (not a pre-release) runs: **Pester tests, then the image is built inside your ACR, then (after an approval) the Web App is switched to it, health-checked, and rolled back automatically if unhealthy.** Manual runs: Actions > "Sovratis: Release, build and deploy" > Run workflow with a tag.
@@ -33,7 +45,8 @@ The credential is bound to the repository and to the GitHub *environment*, so a 
 |---|---|---|
 | Variables | `ACR_NAME` | registry name (no `.azurecr.io`) |
 | Variables | `WEBAPP_NAME`, `WEBAPP_RESOURCE_GROUP` | the CIPP-NG Web App |
-| Variables (optional) | `HEALTH_PATH`, `DOTNET_REGISTRY`, `CRAFT_BASE` | defaults: `/api/PublicPing`, `ghcr.io/cyberdrain`, `ghcr.io/cyberdrain/craft:latest` |
+| Variables | `HEALTH_PATH` | **`/api/setup/health`** (the web app's own health path; the workflow default `/api/PublicPing` is untested here) |
+| Variables (optional) | `DOTNET_REGISTRY`, `CRAFT_BASE` | defaults: `ghcr.io/cyberdrain`, `ghcr.io/cyberdrain/craft:latest` |
 | Secrets | `AZURE_CLIENT_ID` (= `$app.appId`), `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` | identifiers, not credentials |
 | Environments | `build` | no rules |
 | Environments | `production` | **Required reviewers** = the approval gate before anything reaches production |
@@ -54,11 +67,16 @@ The fork inherited about 30 workflows. At minimum disable the ones that build or
 
 ## Releasing
 
-1. Merge to `main`. Create a release (tag `1.0.1`, for example) and publish it.
+1. Merge to `main`. Create a release (tag `v1.0.1`, for example; **not** a pre-release) and publish it.
 2. `test` and `build` run. `deploy` waits for approval on the `production` environment.
 3. After approval the app is switched and checked on `HEALTH_PATH` (up to 10 minutes). On failure it returns to the previously running image automatically.
 
 Tags are immutable version tags; `latest` is rejected. Manual rollback: run the workflow with the older tag, or `az webapp config container set` to it.
+
+## Version notes
+
+* **1.0.0** is defective (login lockout). Use **1.0.1** or newer.
+* The Docker build also builds the frontend; a frontend error shows up there, not in the tests.
 
 ## Not covered
 

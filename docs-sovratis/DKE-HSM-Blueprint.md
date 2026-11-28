@@ -315,3 +315,9 @@ Not verified (marked **[?]** above): the Managed HSM token audience and data-pla
 * **Health** is read-only and idempotent: provider key metadata, a read-only root-key lookup and an unwrap of it. It writes nothing.
 * **Scope (D4).** `Config/EncryptionPolicy.json` covers `CippReportingDB.Data` and `ApiClients.Role/IPRange`. `ApiClients` holds no secrets (client secrets live in Key Vault), so the value there is integrity and confidentiality of authorization data.
 * **Unverified [?]:** Managed HSM token audience (`https://managedhsm.azure.net`) and data-plane api-version (`7.4`); both are flagged in the provider source.
+
+## Addendum: status and operations pointers
+
+* **Implemented and deployed once:** the template ([deployment/sovratis-deploy.json](../deployment/sovratis-deploy.json)) creates the key-plane resources; the HSM activation, keys, local roles and the first root key are still to be run with the script. End-to-end order: [deployment/README.md](../deployment/README.md).
+* **Hook bug fixed in 1.0.1:** the write hook handed hashtable entities to the table library wrapped in a `PSObject`, which rejected them, so table writes failed everywhere (including tables outside the policy). A regression test now runs against the real `AzBobbyTables` cmdlet.
+* **DELOS** customer-tenant access uses a separate app registration inside DELOS: [Runbook-DELOS-Onboarding.md](Runbook-DELOS-Onboarding.md). The management tenant and all key-plane resources stay in global Azure.

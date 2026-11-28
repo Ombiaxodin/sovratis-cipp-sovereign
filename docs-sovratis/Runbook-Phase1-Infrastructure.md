@@ -3,7 +3,9 @@
 Script: [infra-sovratis/Deploy-SovratisInfrastructure.ps1](../infra-sovratis/Deploy-SovratisInfrastructure.ps1)
 Audience: the engineer/operator provisioning the target environment, plus the HSM key custodians.
 
-**Status of the script:** parse-checked only. It has not been run against any Azure tenant (no Azure CLI in the authoring environment). Treat the first run as the verification run, start with `-WhatIf`, and expect to fix az parameter names marked **[?]**.
+**Start here:** [deployment/README.md](../deployment/README.md) is the end-to-end guide (which file is used where, in which order). This runbook is the detail for the key plane. DELOS customer tenants: [Runbook-DELOS-Onboarding.md](Runbook-DELOS-Onboarding.md).
+
+**Status:** the template has been deployed once (web app started, resources created). The script is parse-checked only and has **not** been run against any Azure tenant. Treat the first run as the verification run, start with `-WhatIf`, and expect to fix az parameter names marked **[?]**. Release **1.0.0 contained a bug** that locked every user out (table writes with hashtable entities failed); **use 1.0.1 or newer**.
 
 ## 1. What gets built
 
@@ -24,7 +26,7 @@ Two independent keys protect two layers (the "double key"): `sov-kek` guards the
 
 ## 1a. Shortcut: create most of it with the template
 
-[deployment/sovratis-deploy.bicep](../deployment/sovratis-deploy.bicep) creates, in one deployment: web app, plan, CIPP key vault, **Managed HSM (unactivated), key-plane vault, storage account with account-scoped table key, storage identity, the read-only role for the web app, and all `SOVRATIS_*` app settings** (including `AzureWebJobsStorage` on the new account). Use it instead of `cipp-deploy.json`:
+[deployment/sovratis-deploy.bicep](../deployment/sovratis-deploy.bicep) creates, in one deployment: web app, plan, CIPP key vault, **Managed HSM (unactivated), key-plane vault, storage account with account-scoped table key, storage identity, the read-only role for the web app, and all `SOVRATIS_*` app settings** (including `AzureWebJobsStorage` on the new account). Use it instead of `cipp-deploy.json`. Parameter notes: `hsmAdministratorObjectIds` is **one text field**, comma-separated (the portal passes arrays as strings); `updateKeyVaultSecrets` must be `false` after the first deployment; `containerImage` is `DOCKER|ghcr.io/ombiaxodin/sovratis-cipp-sovereign:<version>`:
 
 ```powershell
 # Portal: 'Deploy a custom template' > 'Build your own template' > Load file: deployment/sovratis-deploy.json
@@ -39,6 +41,8 @@ It does **not** replace the script. Three things cannot be done in a template, s
 1. HSM activation: a Security Domain quorum ceremony with human custodians.
 2. HSM keys and Managed HSM *local* RBAC: data plane, and keys need an activated HSM.
 3. The first Root Data Key.
+
+A template deployment can replace the web app's whole app-settings list **[?]**, so re-check settings you added by hand (for example the DELOS variables) after any redeploy.
 
 After the script, optionally redeploy the template with `enableStorageCmk=true` (instead of the script's own CMK step) and **keep it true on every later deployment**, or the storage encryption resets to Microsoft-managed keys. The template has not been compiled or deployed yet; build and run `what-if` first.
 
@@ -95,6 +99,10 @@ Run from the deployed Function App (managed identity), in this order. Each confi
 If 1 fails with HTTP 401/403 the audience or the role scope is wrong; with 400/404 suspect the api-version or key URL. The provider reports only the HTTP status, never bodies.
 
 ## 5. Operational notes
+
+* **Table access in the portal.** The storage account sets `defaultToOAuthAuthentication`, so Storage browser uses Entra. Grant *Storage Table Data Contributor* to whoever edits tables (for example `allowedUsers`), or switch the browser to *Access key*.
+* **Health endpoint.** The web app's health check is `/api/setup/health`. Use the same path for `HEALTH_PATH` in the release pipeline.
+* **Encrypted tables are not editable by hand.** `CippReportingDB.Data` and `ApiClients.Role/IPRange` hold `sov1.` envelopes. A row edited outside the app is dropped on read (check 5 above). Rows of other tables, such as `allowedUsers`, are plain.
 
 * **Crypto-shredding.** Deleting a tenant's salt row (`TenantProperties`, RowKey `EncSalt`) makes that tenant's encrypted data unreadable. Tenant keys use the partition key as written, so **both the GUID and the domain-name partition keys** for a tenant must have their salts purged. Deliberate, logged, two-step; never automatic.
 * **Root key rotation.** `Initialize-SovratisRootKey` (no `-Id`) creates the next version; new writes use it, old versions stay readable.
