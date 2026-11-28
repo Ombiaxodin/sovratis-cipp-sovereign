@@ -1,7 +1,7 @@
 function Invoke-ListTenants {
     <#
     .FUNCTIONALITY
-        Entrypoint,AnyTenant
+        Entrypoint,AnyTenant,TenantGroup
     .ROLE
         CIPP.Core.Read
     .DESCRIPTION
@@ -18,7 +18,7 @@ function Invoke-ListTenants {
     $TenantAccess = Test-CIPPAccess -Request $Request -TenantList
     Write-Host "Tenant Access: $TenantAccess"
 
-    $AllTenantSelector = $Request.Query.AllTenantSelector
+    $AllTenantSelector = $Request.Query.AllTenantSelector -eq $true -and -not (Test-CippAllTenantsBlocked)
 
     # IncludeOffboardingDefaults is the pre-rename query parameter and still accepted.
     $IncludeTenantDefaults = $Request.Query.IncludeTenantDefaults ?? $Request.Query.IncludeOffboardingDefaults
@@ -153,7 +153,8 @@ function Invoke-ListTenants {
 
         # [SOVRATIS OVERRIDE START]
         # Opt-in (one extra TenantProperties query): the Administration > Tenants table shows the cloud environment.
-        if ($Request.Query.IncludeCloudEnvironment -eq 'true' -and $Tenants) {
+        # upstream rule: boolean query flags are compared with -eq $true so the generated spec types them as boolean
+        if ($Request.Query.IncludeCloudEnvironment -eq $true -and $Tenants) {
             $SovratisCloudMap = Get-SovratisCloudEnvironmentMap
             foreach ($SovratisTenant in @($Tenants)) {
                 $SovratisTenant | Add-Member -MemberType NoteProperty -Name 'CloudEnvironment' -Value ($SovratisCloudMap[[string]$SovratisTenant.customerId] ?? 'Global') -Force

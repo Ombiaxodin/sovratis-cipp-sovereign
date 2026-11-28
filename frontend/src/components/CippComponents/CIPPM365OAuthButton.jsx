@@ -22,6 +22,8 @@ export const CIPPM365OAuthButton = ({
   // Cloud environment the sign-in targets ('Global' or a sovereign cloud such as 'DELOS')
   cloudEnvironment = 'Global',
   // [SOVRATIS OVERRIDE END]
+  // Extra fields merged into the automatic ExecUpdateRefreshToken call after sign-in.
+  tokenUpdateBody = {},
 }) => {
   const [authInProgress, setAuthInProgress] = useState(false)
   const [authError, setAuthError] = useState(null)
@@ -628,6 +630,7 @@ export const CIPPM365OAuthButton = ({
                   refreshtoken: tokenData.refresh_token,
                   tenantMode: tokenData.tenantMode,
                   allowPartnerTenantManagement: tokenData.allowPartnerTenantManagement,
+                  ...tokenUpdateBody,
                 }),
               })
 

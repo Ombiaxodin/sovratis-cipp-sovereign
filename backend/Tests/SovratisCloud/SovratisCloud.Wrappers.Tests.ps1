@@ -24,6 +24,9 @@ BeforeAll {
     function Invoke-CIPPRestMethod { param($Method, $Uri, $Body, $Headers, $ContentType, $ResponseHeadersVariable, $StatusCodeVariable, [switch]$SkipHttpErrorCheck, $TimeoutSec, $MaximumRedirection) }
     function Get-CIPPTextReplacement { param($TenantFilter, $Text, [switch]$EscapeForJson) $Text }
     function Get-CippUserAgent { param([switch]$SharePoint) 'test-agent' }
+    # Upstream multi-partner helpers called by Get-GraphToken: single-partner behaviour (the partner tenant owns every tenant)
+    function Resolve-CIPPOwningPartner { param($TenantFilter) $env:TenantID }
+    function Get-CIPPPartnerRefreshToken { param($PartnerTenantId) $null }
     function Get-Tenants { param([switch]$IncludeErrors, $TenantFilter) [pscustomobject]@{ customerId = '22222222-2222-2222-2222-222222222222'; initialDomainName = $TenantFilter; defaultDomainName = $TenantFilter; Excluded = $false } }
     function Write-LogMessage { param($headers, $API, $tenant, $TenantId, $message, $Sev) }
 

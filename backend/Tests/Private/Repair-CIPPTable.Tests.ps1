@@ -5,6 +5,9 @@
 # once, non-404 errors are not repaired, and a failed create is not remembered as done.
 
 BeforeAll {
+    # [SOVRATIS OVERRIDE START]
+    . (Join-Path (Split-Path -Parent $PSCommandPath) '../SovratisCloud/Import-SovratisGlobalStubs.ps1')
+    # [SOVRATIS OVERRIDE END]
     $BackendRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSCommandPath))
     $GraphHelper = Join-Path $BackendRoot 'Modules/CIPPCore/Public/GraphHelper'
 
