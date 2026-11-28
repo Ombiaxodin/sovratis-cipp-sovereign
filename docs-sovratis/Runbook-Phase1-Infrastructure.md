@@ -27,7 +27,9 @@ Two independent keys protect two layers (the "double key"): `sov-kek` guards the
 [deployment/sovratis-deploy.bicep](../deployment/sovratis-deploy.bicep) creates, in one deployment: web app, plan, CIPP key vault, **Managed HSM (unactivated), key-plane vault, storage account with account-scoped table key, storage identity, the read-only role for the web app, and all `SOVRATIS_*` app settings** (including `AzureWebJobsStorage` on the new account). Use it instead of `cipp-deploy.json`:
 
 ```powershell
-az bicep build --file deployment/sovratis-deploy.bicep          # produces deployment/sovratis-deploy.json for the portal
+# Portal: 'Deploy a custom template' > 'Build your own template' > Load file: deployment/sovratis-deploy.json
+# (the portal editor rejects .bicep). That JSON was translated by hand from the Bicep; to regenerate it from the Bicep:
+az bicep build --file deployment/sovratis-deploy.bicep
 az deployment group what-if -g <rg> --template-file deployment/sovratis-deploy.bicep `
     --parameters namePrefix=sovprod hsmAdministratorObjectIds='["<oid>"]'
 ```

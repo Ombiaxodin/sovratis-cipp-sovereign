@@ -1,0 +1,505 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "description": "Sovratis Sovereign Cloud Manager full deployment. Hand-translated from sovratis-deploy.bicep (not compiled by the Bicep CLI); regenerate with 'az bicep build' when the Bicep changes. HSM activation, HSM keys + local RBAC and the first root key are NOT part of any template: see docs-sovratis/Runbook-Phase1-Infrastructure.md."
+  },
+  "parameters": {
+    "baseName": {
+      "type": "string",
+      "defaultValue": "sovcipp",
+      "metadata": {
+        "description": "Base name for the web app, the CIPP key vault and plan. Web app and CIPP key vault share a name (the backend resolves its vault as WEBSITE_SITE_NAME)."
+      }
+    },
+    "containerImage": {
+      "type": "string",
+      "defaultValue": "DOCKER|ghcr.io/ombiaxodin/sovratis-cipp-sovereign:latest",
+      "metadata": {
+        "description": "DOCKER|<image>. Must be anonymously pullable (public GHCR package)."
+      }
+    },
+    "location": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Location for all resources."
+      }
+    },
+    "aadTenantId": {
+      "type": "string",
+      "defaultValue": "*",
+      "metadata": {
+        "description": "AAD tenant allow-list for CIPP auth. * = all tenants."
+      }
+    },
+    "updateKeyVaultSecrets": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Create placeholder CIPP Key Vault secrets. Set false when redeploying over an existing instance."
+      }
+    },
+    "namePrefix": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 11,
+      "metadata": {
+        "description": "Prefix for <prefix>-hsm, <prefix>-rdk, <prefix>st, <prefix>-stid. Must match -NamePrefix of Deploy-SovratisInfrastructure.ps1. Lowercase letters and digits."
+      }
+    },
+    "hsmAdministratorObjectIds": {
+      "type": "array",
+      "minLength": 1,
+      "metadata": {
+        "description": "Entra object IDs that become Managed HSM administrators at creation (JSON list). Cannot be changed through ARM later."
+      }
+    },
+    "keyPlanePublicNetworkAccess": {
+      "type": "string",
+      "defaultValue": "Enabled",
+      "allowedValues": [
+        "Enabled",
+        "Disabled"
+      ],
+      "metadata": {
+        "description": "Public network access for the Managed HSM and the key-plane vault."
+      }
+    },
+    "softDeleteRetentionDays": {
+      "type": "int",
+      "defaultValue": 90,
+      "minValue": 7,
+      "maxValue": 90,
+      "metadata": {
+        "description": "Soft-delete retention (days) for the Managed HSM and the key-plane vault."
+      }
+    },
+    "kekName": {
+      "type": "string",
+      "defaultValue": "sov-kek",
+      "metadata": {
+        "description": "HSM key that wraps the Root Data Key."
+      }
+    },
+    "storageCmkName": {
+      "type": "string",
+      "defaultValue": "sov-storage-cmk",
+      "metadata": {
+        "description": "HSM key used as the storage account CMK."
+      }
+    },
+    "enableStorageCmk": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Leave false on the FIRST deployment. Set true (and keep it true) after the HSM is activated and the key and storage identity role exist."
+      }
+    },
+    "storageCmkKeyVersion": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Pin a CMK version. Empty = latest."
+      }
+    }
+  },
+  "variables": {
+    "suffix": "[substring(toLower(uniqueString(resourceGroup().id, resourceGroup().location)), 0, 5)]",
+    "webAppName": "[toLower(format('{0}{1}', parameters('baseName'), variables('suffix')))]",
+    "serverFarmName": "[format('{0}-plan', variables('webAppName'))]",
+    "uniqueResourceNameBase": "[toLower(format('{0}{1}', parameters('baseName'), variables('suffix')))]",
+    "hsmName": "[format('{0}-hsm', parameters('namePrefix'))]",
+    "rdkVaultName": "[format('{0}-rdk', parameters('namePrefix'))]",
+    "storageName": "[format('{0}st', parameters('namePrefix'))]",
+    "storageIdentityName": "[format('{0}-stid', parameters('namePrefix'))]",
+    "hsmUri": "[format('https://{0}.managedhsm.azure.net', variables('hsmName'))]",
+    "kekRef": "[format('{0}/keys/{1}', variables('hsmUri'), parameters('kekName'))]",
+    "keyVaultSecretsUserRole": "4633458b-17de-408a-b874-0445c86b69e6"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+      "apiVersion": "2023-01-31",
+      "name": "[variables('storageIdentityName')]",
+      "location": "[parameters('location')]"
+    },
+    {
+      "type": "Microsoft.KeyVault/managedHSMs",
+      "apiVersion": "2023-07-01",
+      "name": "[variables('hsmName')]",
+      "location": "[parameters('location')]",
+      "sku": {
+        "family": "B",
+        "name": "Standard_B1"
+      },
+      "properties": {
+        "tenantId": "[subscription().tenantId]",
+        "initialAdminObjectIds": "[parameters('hsmAdministratorObjectIds')]",
+        "enableSoftDelete": true,
+        "softDeleteRetentionInDays": "[parameters('softDeleteRetentionDays')]",
+        "enablePurgeProtection": true,
+        "publicNetworkAccess": "[parameters('keyPlanePublicNetworkAccess')]",
+        "networkAcls": {
+          "bypass": "AzureServices",
+          "defaultAction": "Allow"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.KeyVault/vaults",
+      "apiVersion": "2023-07-01",
+      "name": "[variables('rdkVaultName')]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "sku": {
+          "family": "A",
+          "name": "standard"
+        },
+        "tenantId": "[subscription().tenantId]",
+        "enableRbacAuthorization": true,
+        "enableSoftDelete": true,
+        "softDeleteRetentionInDays": "[parameters('softDeleteRetentionDays')]",
+        "enablePurgeProtection": true,
+        "publicNetworkAccess": "[parameters('keyPlanePublicNetworkAccess')]",
+        "networkAcls": {
+          "bypass": "AzureServices",
+          "defaultAction": "Allow"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.KeyVault/vaults', variables('rdkVaultName'))]",
+      "name": "[guid(resourceId('Microsoft.KeyVault/vaults', variables('rdkVaultName')), resourceId('Microsoft.Web/sites', variables('webAppName')), variables('keyVaultSecretsUserRole'))]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('keyVaultSecretsUserRole'))]",
+        "principalId": "[reference(resourceId('Microsoft.Web/sites', variables('webAppName')), '2024-11-01', 'full').identity.principalId]",
+        "principalType": "ServicePrincipal"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.KeyVault/vaults', variables('rdkVaultName'))]",
+        "[resourceId('Microsoft.Web/sites', variables('webAppName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Storage/storageAccounts",
+      "apiVersion": "2024-01-01",
+      "name": "[variables('storageName')]",
+      "location": "[parameters('location')]",
+      "sku": {
+        "name": "Standard_ZRS"
+      },
+      "kind": "StorageV2",
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('storageIdentityName'))]": {}
+        }
+      },
+      "properties": {
+        "minimumTlsVersion": "TLS1_2",
+        "supportsHttpsTrafficOnly": true,
+        "allowBlobPublicAccess": false,
+        "allowSharedKeyAccess": true,
+        "allowCrossTenantReplication": false,
+        "defaultToOAuthAuthentication": true,
+        "publicNetworkAccess": "Enabled",
+        "networkAcls": {
+          "bypass": "AzureServices",
+          "defaultAction": "Allow"
+        },
+        "encryption": {
+          "keySource": "[if(parameters('enableStorageCmk'), 'Microsoft.Keyvault', 'Microsoft.Storage')]",
+          "requireInfrastructureEncryption": true,
+          "identity": "[if(parameters('enableStorageCmk'), createObject('userAssignedIdentity', resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('storageIdentityName'))), null())]",
+          "keyvaultproperties": "[if(parameters('enableStorageCmk'), createObject('keyvaulturi', variables('hsmUri'), 'keyname', parameters('storageCmkName'), 'keyversion', if(empty(parameters('storageCmkKeyVersion')), null(), parameters('storageCmkKeyVersion'))), null())]",
+          "services": {
+            "table": {
+              "enabled": true,
+              "keyType": "Account"
+            },
+            "queue": {
+              "enabled": true,
+              "keyType": "Account"
+            },
+            "blob": {
+              "enabled": true
+            },
+            "file": {
+              "enabled": true
+            }
+          }
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('storageIdentityName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Storage/storageAccounts/fileServices",
+      "apiVersion": "2024-01-01",
+      "name": "[format('{0}/{1}', variables('storageName'), 'default')]",
+      "properties": {
+        "protocolSettings": {
+          "smb": {
+            "versions": "SMB3.1.1",
+            "authenticationMethods": "Kerberos",
+            "kerberosTicketEncryption": "AES-256",
+            "channelEncryption": "AES-256-GCM"
+          }
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts', variables('storageName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Web/serverfarms",
+      "apiVersion": "2022-09-01",
+      "name": "[variables('serverFarmName')]",
+      "location": "[parameters('location')]",
+      "sku": {
+        "name": "B2",
+        "tier": "Basic",
+        "size": "B2",
+        "family": "B",
+        "capacity": 1
+      },
+      "kind": "linux",
+      "properties": {
+        "perSiteScaling": false,
+        "maximumElasticWorkerCount": 1,
+        "isSpot": false,
+        "reserved": true,
+        "isXenon": false,
+        "hyperV": false,
+        "targetWorkerCount": 1,
+        "targetWorkerSizeId": 0
+      }
+    },
+    {
+      "type": "Microsoft.Web/sites",
+      "apiVersion": "2024-11-01",
+      "name": "[variables('webAppName')]",
+      "location": "[parameters('location')]",
+      "kind": "app,linux,container",
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "properties": {
+        "serverFarmId": "[resourceId('Microsoft.Web/serverfarms', variables('serverFarmName'))]",
+        "httpsOnly": true,
+        "reserved": true,
+        "siteConfig": {
+          "linuxFxVersion": "[parameters('containerImage')]",
+          "acrUseManagedIdentityCreds": false,
+          "alwaysOn": true,
+          "http20Enabled": true,
+          "use32BitWorkerProcess": false,
+          "healthCheckPath": "/api/setup/health",
+          "autoHealEnabled": true,
+          "autoHealRules": {
+            "triggers": {
+              "statusCodes": [
+                {
+                  "status": 500,
+                  "subStatus": 0,
+                  "win32Status": 0,
+                  "count": 5,
+                  "timeInterval": "00:10:00",
+                  "path": "/api/setup/health"
+                }
+              ]
+            },
+            "actions": {
+              "actionType": "Recycle",
+              "minProcessExecutionTime": "00:10:00"
+            }
+          },
+          "appSettings": [
+            {
+              "name": "AzureWebJobsStorage",
+              "value": "[format('DefaultEndpointsProtocol=https;AccountName={0};AccountKey={1};EndpointSuffix={2}', variables('storageName'), listKeys(resourceId('Microsoft.Storage/storageAccounts', variables('storageName')), '2024-01-01').keys[0].value, environment().suffixes.storage)]"
+            },
+            {
+              "name": "WEBSITE_AUTH_AAD_ALLOWED_TENANTS",
+              "value": "[parameters('aadTenantId')]"
+            },
+            {
+              "name": "WEBSITE_RESOURCE_GROUP",
+              "value": "[resourceGroup().name]"
+            },
+            {
+              "name": "SOVRATIS_ENC_PROVIDER",
+              "value": "AzureManagedHsm"
+            },
+            {
+              "name": "SOVRATIS_KEK_REF",
+              "value": "[variables('kekRef')]"
+            },
+            {
+              "name": "SOVRATIS_RDK_VAULT",
+              "value": "[variables('rdkVaultName')]"
+            },
+            {
+              "name": "SOVRATIS_ENC_MODE",
+              "value": "Enforce"
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/serverfarms', variables('serverFarmName'))]",
+        "[resourceId('Microsoft.Storage/storageAccounts', variables('storageName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.KeyVault/vaults",
+      "apiVersion": "2022-07-01",
+      "name": "[variables('uniqueResourceNameBase')]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "sku": {
+          "family": "A",
+          "name": "standard"
+        },
+        "tenantId": "[subscription().tenantId]",
+        "accessPolicies": [
+          {
+            "tenantId": "[subscription().tenantId]",
+            "objectId": "[reference(resourceId('Microsoft.Web/sites', variables('webAppName')), '2024-11-01', 'full').identity.principalId]",
+            "permissions": {
+              "keys": [],
+              "secrets": [
+                "all"
+              ],
+              "certificates": []
+            }
+          }
+        ],
+        "enabledForDeployment": true,
+        "enabledForDiskEncryption": false,
+        "enabledForTemplateDeployment": true
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/sites', variables('webAppName'))]"
+      ]
+    },
+    {
+      "condition": "[parameters('updateKeyVaultSecrets')]",
+      "type": "Microsoft.KeyVault/vaults/secrets",
+      "apiVersion": "2022-07-01",
+      "name": "[format('{0}/{1}', variables('uniqueResourceNameBase'), 'applicationid')]",
+      "properties": {
+        "contentType": "text/plain",
+        "value": "LongApplicationId"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.KeyVault/vaults', variables('uniqueResourceNameBase'))]"
+      ]
+    },
+    {
+      "condition": "[parameters('updateKeyVaultSecrets')]",
+      "type": "Microsoft.KeyVault/vaults/secrets",
+      "apiVersion": "2022-07-01",
+      "name": "[format('{0}/{1}', variables('uniqueResourceNameBase'), 'applicationsecret')]",
+      "properties": {
+        "contentType": "text/plain",
+        "value": "AppSecret"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.KeyVault/vaults', variables('uniqueResourceNameBase'))]"
+      ]
+    },
+    {
+      "condition": "[parameters('updateKeyVaultSecrets')]",
+      "type": "Microsoft.KeyVault/vaults/secrets",
+      "apiVersion": "2022-07-01",
+      "name": "[format('{0}/{1}', variables('uniqueResourceNameBase'), 'refreshtoken')]",
+      "properties": {
+        "contentType": "text/plain",
+        "value": "RefreshToken"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.KeyVault/vaults', variables('uniqueResourceNameBase'))]"
+      ]
+    },
+    {
+      "condition": "[parameters('updateKeyVaultSecrets')]",
+      "type": "Microsoft.KeyVault/vaults/secrets",
+      "apiVersion": "2022-07-01",
+      "name": "[format('{0}/{1}', variables('uniqueResourceNameBase'), 'tenantid')]",
+      "properties": {
+        "contentType": "text/plain",
+        "value": "tenantId"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.KeyVault/vaults', variables('uniqueResourceNameBase'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.Web/sites', variables('webAppName'))]",
+      "name": "[guid(resourceId('Microsoft.Web/sites', variables('webAppName')), 'Contributor', 'cipp')]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'b24988ac-6180-42a0-ab88-20f7382dd24c')]",
+        "principalId": "[reference(resourceId('Microsoft.Web/sites', variables('webAppName')), '2024-11-01', 'full').identity.principalId]",
+        "principalType": "ServicePrincipal"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/sites', variables('webAppName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Resources/tags",
+      "apiVersion": "2022-09-01",
+      "name": "default",
+      "properties": {
+        "tags": {
+          "Linux": "true"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "hostname": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Web/sites', variables('webAppName')), '2024-11-01').defaultHostName]"
+    },
+    "webAppName": {
+      "type": "string",
+      "value": "[variables('webAppName')]"
+    },
+    "keyVaultName": {
+      "type": "string",
+      "value": "[variables('uniqueResourceNameBase')]"
+    },
+    "hsmName": {
+      "type": "string",
+      "value": "[variables('hsmName')]"
+    },
+    "hsmUri": {
+      "type": "string",
+      "value": "[variables('hsmUri')]"
+    },
+    "rdkVaultName": {
+      "type": "string",
+      "value": "[variables('rdkVaultName')]"
+    },
+    "storageAccountName": {
+      "type": "string",
+      "value": "[variables('storageName')]"
+    },
+    "storageIdentityPrincipalId": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('storageIdentityName')), '2023-01-31').principalId]"
+    },
+    "kekRef": {
+      "type": "string",
+      "value": "[variables('kekRef')]"
+    }
+  }
+}
