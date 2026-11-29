@@ -108,7 +108,11 @@ function Test-HsmRoleAssignment {
     $DefId = Invoke-Az keyvault role definition list --hsm-name $HsmName --query "[?roleName=='$Role'].id | [0]" -AllowFailure
     if (-not $DefId) { return $false }
     $List = Invoke-Az keyvault role assignment list --hsm-name $HsmName --assignee-object-id $Assignee --scope $Scope -AllowFailure
-    [bool](@($List) | Where-Object { $_.properties.scope -eq $Scope -and $_.properties.roleDefinitionId -eq $DefId })
+    # Compare the role GUID (last path segment): the definition list and the assignment list spell the full id differently
+    # (live run: '/Microsoft.KeyVault/providers/...' vs '/providers/...'), so a full-string match never succeeded.
+    $DefGuid = ([string]$DefId -split '/')[-1]
+    # Live output of 'az keyvault role assignment list' is FLAT (scope, roleDefinitionId, principalId at the top level, no 'properties').
+    [bool](@($List) | Where-Object { $_.scope -eq $Scope -and (([string]$_.roleDefinitionId -split '/')[-1]) -eq $DefGuid -and (-not $_.principalId -or $_.principalId -eq $Assignee) })
 }
 function Grant-HsmRole {
     # Managed HSM uses its own LOCAL RBAC (data plane), not Azure RBAC.
