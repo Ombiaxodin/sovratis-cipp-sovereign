@@ -96,10 +96,10 @@ function Test-RoleAssignment {
     [bool](Invoke-Az role assignment list --assignee $Assignee --role $Role --scope $Scope --query '[0].id' -AllowFailure)
 }
 function Grant-ArmRole {
-    param([string]$Assignee, [string]$Role, [string]$Scope, [string]$Why)
+    param([string]$Assignee, [string]$Role, [string]$Scope, [string]$Why, [ValidateSet('ServicePrincipal', 'User')][string]$PrincipalType = 'ServicePrincipal')
     if (Test-RoleAssignment -Assignee $Assignee -Role $Role -Scope $Scope) { Done "$Role already assigned ($Why)"; return }
     if ($PSCmdlet.ShouldProcess($Scope, "Assign '$Role' to $Assignee")) {
-        $null = Invoke-Az role assignment create --assignee-object-id $Assignee --assignee-principal-type ServicePrincipal --role $Role --scope $Scope
+        $null = Invoke-Az role assignment create --assignee-object-id $Assignee --assignee-principal-type $PrincipalType --role $Role --scope $Scope
         Done "$Role -> $Why"
     }
 }
@@ -276,7 +276,7 @@ if ($ProvisionRootKey) {
     Step '9. First Root Data Key (operator identity, NOT the Function App)'
     if (-not $OperatorOid -or -not $Vault) { throw 'Need a signed-in user and the RDK vault to provision the root key.' }
     Grant-HsmRole -Assignee $OperatorOid -Role $Role -Scope "/keys/$KekName" -Why 'operator wrap (temporary)'
-    Grant-ArmRole -Assignee $OperatorOid -Role 'Key Vault Secrets Officer' -Scope $Vault.id -Why 'operator write (temporary)'
+    Grant-ArmRole -Assignee $OperatorOid -Role 'Key Vault Secrets Officer' -Scope $Vault.id -Why 'operator write (temporary)' -PrincipalType User
     if ($PSCmdlet.ShouldProcess($VaultName, 'Generate, HSM-wrap and store sovratis-rdk-v1')) {
         $HsmToken = (Invoke-Az account get-access-token --resource 'https://managedhsm.azure.net').accessToken    # [?] audience
         $VaultToken = (Invoke-Az account get-access-token --resource 'https://vault.azure.net').accessToken
