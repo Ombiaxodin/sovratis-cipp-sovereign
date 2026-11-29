@@ -168,7 +168,9 @@ if ($Hsm -and -not $Hsm.properties.enablePurgeProtection) { throw "HSM $HsmName 
 # ---------------------------------------------------------------- 3. Activation
 Step '3. Security Domain activation'
 $Probe = Invoke-Az keyvault key list --hsm-name $HsmName -AllowFailure
-if ($null -eq $Probe -and -not $WhatIfPreference) {
+if ($null -eq $Probe -and $WhatIfPreference -and -not $ActivateHsm) {
+    Note 'HSM is NOT activated (or not reachable with your identity). A real run would stop here with exit code 2. The steps below only show what happens after activation.'
+} elseif ($null -eq $Probe -and -not $WhatIfPreference) {
     if (-not $ActivateHsm) {
         Write-Host @"
 
