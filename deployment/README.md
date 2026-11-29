@@ -2,7 +2,7 @@
 
 This is the single entry point for putting the platform into an Azure tenant. It says **which file is used for what, where it is entered, and in which order**. Details live in the runbooks it links to.
 
-> Status: the image and the template deploy (verified once: deployment succeeded, web app started). The HSM activation, the infrastructure script, the first root key, the storage CMK, the setup wizard and DELOS have **not** been run end to end yet. Items marked **[?]** are unverified assumptions; confirm them on first use.
+> Status (live run 2026-11-29): image, template, key-plane script and root key have run end to end; the app writes encrypted rows and reads them back. **Not yet done:** live checks 4 to 7 (runbook section 4), key rotation, a Security Domain restore drill, DELOS. Items marked **[?]** are still unverified assumptions.
 
 ## 1. Which file does what
 
@@ -96,7 +96,7 @@ Open `https://<webAppName>.azurewebsites.net`, the setup wizard creates the CIPP
 
 ### Step 5: key plane (script, once)
 
-Run from an operator workstation, with `az login` done. Use the **same** prefix and resource group as the template; `-FunctionAppName` is the template output `webAppName` (the name is historical, it is the web app).
+Run from a **local terminal** (not Cloud Shell: a session that ends after activation loses the Security Domain), with `az login` done and the Azure CLI installed (`brew install azure-cli`). Use the **same** prefix and resource group as the template; `-FunctionAppName` is the template output `webAppName` (the name is historical, it is the web app).
 
 ```powershell
 cd infra-sovratis
@@ -117,7 +117,7 @@ cd infra-sovratis
 
 **Security Domain file** `sovratis-hsm-security-domain.json`: move it off the machine immediately and store it separately from the custodians' private keys. Without the file plus a quorum of private keys, a lost HSM means all keys, and so all encrypted data, are gone.
 
-Then redeploy the template once with `enableStorageCmk = true` and `updateKeyVaultSecrets = false`. The script prints a PASS/FAIL list at the end of each run; resolve every FAIL before real data goes in.
+The script already enabled the storage CMK. Bring the template in line: redeploy once with `enableStorageCmk = true` and `updateKeyVaultSecrets = false`. The script prints a PASS/FAIL list at the end of each run; resolve every FAIL before real data goes in.
 
 ### Step 6: verify
 

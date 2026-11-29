@@ -5,7 +5,7 @@ Audience: the engineer/operator provisioning the target environment, plus the HS
 
 **Start here:** [deployment/README.md](../deployment/README.md) is the end-to-end guide (which file is used where, in which order). This runbook is the detail for the key plane. DELOS customer tenants: [Runbook-DELOS-Onboarding.md](Runbook-DELOS-Onboarding.md).
 
-**Status:** the template has been deployed once (web app started, resources created). The script is parse-checked only and has **not** been run against any Azure tenant. Treat the first run as the verification run, start with `-WhatIf`, and expect to fix az parameter names marked **[?]**. Release **1.0.0 contained a bug** that locked every user out (table writes with hashtable entities failed); **use 1.0.1 or newer**.
+**Status (first live run, 2026-11-29):** the template was deployed and the script ran to completion against a real tenant: HSM activated, `sov-kek` and `sov-storage-cmk` created, local roles assigned, storage CMK enabled, first Root Data Key provisioned, verification 10 of 10 PASS. The app then wrote encrypted rows (`sov1.` in `CippReportingDB.Data`) and read them back, which proves wrap and unwrap through the HSM end to end. Still open: live checks 4 to 7 in section 4, key rotation, a restore drill from the Security Domain. Release **1.0.0 contained a bug** that locked every user out; **use 1.0.1 or newer**.
 
 ## 1. What gets built
 
@@ -56,7 +56,7 @@ After the script, optionally redeploy the template with `enableStorageCmk=true` 
 | App | The CIPP-NG **Web App for Containers** (not a Function App) exists, **system-assigned identity enabled** (`az webapp identity assign`). Parameter `-FunctionAppName` (alias `-AppName`) takes its name. |
 | Operator rights | Owner or (Contributor + User Access Administrator) on the resource group; permission to read Entra object IDs. |
 | HSM administrators | 1+ Entra object IDs (use a group-backed break-glass principal). Set at creation. |
-| Custodians | **3 or more** people, each generating an RSA key pair and a certificate (`.cer`) on their own machine. Private keys never leave them. Quorum 2 [?: confirm documented minimums]. |
+| Custodians | **3 or more** people, each generating an RSA key pair and a certificate (`.cer`) on their own machine. Private keys never leave them. Quorum 2 of 3 with 2048-bit RSA certificates was accepted on the live run. Create the certificates **locally** (`openssl req -newkey rsa:2048 -nodes -keyout custodianN.key -x509 -days 365 -out custodianN.cer`), not in Cloud Shell. |
 | Cost | A Managed HSM bills hourly from creation. Do not create "to try" and forget it. |
 
 **Open question to settle first:** the code pins `*.managedhsm.azure.net` and `*.vault.azure.net`. The script prints the cloud's actual DNS suffixes in step 0. If the DELOS cloud uses different suffixes, stop: the provider and store need a configurable suffix (small code change) before anything works.
@@ -69,17 +69,17 @@ After the script, optionally redeploy the template with `enableStorageCmk=true` 
        -NamePrefix sovprod -FunctionAppName <fa> -HsmAdministratorObjectIds <oid> -WhatIf
    ```
 2. **Create everything up to activation** (same command without `-WhatIf`). It creates the resource group, the storage identity and the HSM, then stops with exit code 2 because the HSM is not activated yet. HSM provisioning can take 20+ minutes; re-run until it reports activation is needed.
-3. **Activation ceremony (Security Domain).** With all custodians present:
+3. **Activation ceremony (Security Domain).** Run it from a **local terminal**. If you use Cloud Shell the session can end between activation and download and the Security Domain is lost (this happened once; the HSM was empty, so nothing else was lost). With all custodians present:
    ```powershell
    ./infra-sovratis/Deploy-SovratisInfrastructure.ps1 <same parameters> -ActivateHsm `
        -SecurityDomainCertificates c1.cer,c2.cer,c3.cer -SecurityDomainQuorum 2
    ```
-   The script writes `sovratis-hsm-security-domain.json`. **Move it off the machine immediately** and store it separately from the custodians' private keys. The file plus a quorum of private keys is the only recovery path. Without them, losing the HSM means losing every key, and so all encrypted data.
-4. **Run to completion** (the same command, again). Idempotent: it creates the two keys, the HSM role assignments, the RDK vault and its read-only role, then the storage account (account-scoped table key) and enables CMK.
+   The script writes `sovratis-hsm-security-domain.json`. **Download it and check it opens before anything else.** **Move it off the machine immediately** and store it separately from the custodians' private keys. The file plus a quorum of private keys is the only recovery path. Without them, losing the HSM means losing every key, and so all encrypted data.
+4. **Run to completion** (the same command, again). Idempotent (re-runs report "already assigned" and "exists"). The operator receives **Managed HSM Crypto User** to create the keys: Administrator and Crypto Officer cannot list or create keys. It creates the two keys, the HSM role assignments, the RDK vault and its read-only role, then the storage account (account-scoped table key) and enables CMK.
 5. **Apply app settings** by adding `-ConfigureFunctionAppSettings` (restarts the app), or set them by hand:
    `SOVRATIS_ENC_PROVIDER=AzureManagedHsm`, `SOVRATIS_KEK_REF=https://<hsm>.managedhsm.azure.net/keys/sov-kek`, `SOVRATIS_RDK_VAULT=<prefix>-rdk`, `SOVRATIS_ENC_MODE=Enforce`.
 6. **Point `AzureWebJobsStorage` at the new storage account** (manual, deliberately not scripted: it re-targets the entire app). Greenfield only; no data migration.
-7. **Provision the first Root Data Key** with an operator identity (never the Function App): add `-ProvisionRootKey`. It grants you temporary wrap and secret-write rights, generates the key, wraps it in the HSM and stores `sovratis-rdk-v1` in the RDK vault. Then revoke: `-RevokeOperatorGrants`.
+7. **Provision the first Root Data Key** with an operator identity (never the Function App): add `-ProvisionRootKey`. It grants you temporary wrap and secret-write rights, generates the key, wraps it in the HSM and stores `sovratis-rdk-v1` in the RDK vault. Then revoke: `-RevokeOperatorGrants` (removes Crypto User, the wrap role and Secrets Officer; the Administrator role stays). Check afterwards with `az keyvault role assignment list --hsm-name <hsm> --scope /`, `--scope /keys/sov-kek` and `--scope /keys/sov-storage-cmk`. The default scope is `/` only, and the *Principal* column shows the **client ID**, not the object ID.
 8. **Verification** runs at the end of every run and prints PASS/FAIL for: HSM purge protection; both keys RSA-HSM with wrap/unwrap only; app can unwrap with `sov-kek`; RDK vault purge protection + RBAC; app is read-only on the vault and holds no write role; storage uses CMK, table key type `Account`, HTTPS-only, TLS 1.2.
 
 ## 4. Live integration test (the point of this runbook)
@@ -111,12 +111,16 @@ If 1 fails with HTTP 401/403 the audience or the role scope is wrong; with 400/4
 * **Network.** Both resources default to public access (`-PublicNetworkAccess`); production should move them behind private endpoints and set `Disabled`. Private endpoints and DNS are not created by this script.
 * **Teardown.** HSM and vault have purge protection. Deleting them only soft-deletes for the retention period (90 days) and the name stays reserved. Never delete the HSM without a decision on the data it protects.
 
-## 6. Unverified items (confirm on the first run)
+## 6. Verification status of the former open items
 
-1. Managed HSM token audience and data-plane api-version used by the provider.
-2. Security Domain minimum custodians and quorum.
-3. ~~Whether the administrator role can create keys~~ Answered on the first live run: neither Administrator nor Crypto Officer can list or create keys (AccessDenied on `keys/read/action`). The operator needs **Managed HSM Crypto User**; the script grants and later removes it. Also: an activated HSM answers AccessDenied (not 'not activated') to a caller without key rights.
-4. az parameter names for the account-scoped table/queue key type at storage account creation.
-5. Storage CMK pointed at a Managed HSM key URI, and following the latest key version automatically.
-6. DNS suffixes of the target (DELOS) cloud versus the pinned Azure suffixes.
-7. Managed HSM pricing and any regional availability limits.
+| # | Item | Status |
+|---|---|---|
+| 1 | Managed HSM token audience (`https://managedhsm.azure.net`) and data-plane api-version (`7.4`) | **Confirmed**: the operator wrapped the root key, and the web app unwrapped it and decrypted cached rows |
+| 2 | Security Domain minimum custodians and quorum | **Confirmed** for 3 certificates, quorum 2, RSA 2048. Whether the download can be repeated on an already activated HSM is **unknown** |
+| 3 | Which role creates keys | **Answered**: Managed HSM Crypto User. Administrator and Crypto Officer cannot |
+| 4 | Account-scoped table/queue key type | **Confirmed** by the template (verification PASS: table key type `Account`) |
+| 5 | Storage CMK on a Managed HSM key | **Confirmed** (CMK accepted). Automatic following of new key versions: **not tested** |
+| 6 | DNS suffixes of the DELOS cloud vs the pinned Azure suffixes | **Open** (the management plane stays in global Azure by decision). The script prints an empty HSM suffix in step 0: display bug, the real URI is correct |
+| 7 | Pricing and regional availability | **Open**; deployed in westeurope |
+
+Script defects found and fixed on the live run: wrong role for key creation, an activated HSM misread as not activated, role assignments never recognised (flat az output), the operator's Azure role assigned with the wrong principal type, and a dry run that always reported the HSM as activated.
