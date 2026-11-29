@@ -167,8 +167,13 @@ if ($Hsm -and -not $Hsm.properties.enablePurgeProtection) { throw "HSM $HsmName 
 
 # ---------------------------------------------------------------- 3. Activation
 Step '3. Security Domain activation'
-$Probe = Invoke-Az keyvault key list --hsm-name $HsmName -AllowFailure
-if ($null -eq $Probe -and $WhatIfPreference -and -not $ActivateHsm) {
+# An activated HSM answers AccessDenied/Forbidden to a caller without key rights; only other failures mean 'not activated'.
+$ProbeOut = & az keyvault key list --hsm-name $HsmName --output json 2>&1
+$ProbeDenied = ($LASTEXITCODE -ne 0) -and (($ProbeOut -join ' ') -match 'AccessDenied|Forbidden|not authorized')
+$Probe = if ($LASTEXITCODE -eq 0) { @(($ProbeOut | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) -join "`n" | ConvertFrom-Json) } else { $null }
+if ($ProbeDenied) {
+    Done 'HSM is activated (the signed-in identity has no key rights yet; step 4 grants them)'
+} elseif ($null -eq $Probe -and $WhatIfPreference -and -not $ActivateHsm) {
     Note 'HSM is NOT activated (or not reachable with your identity). A real run would stop here with exit code 2. The steps below only show what happens after activation.'
 } elseif ($null -eq $Probe -and -not $WhatIfPreference) {
     if (-not $ActivateHsm) {
@@ -196,8 +201,10 @@ if ($null -eq $Probe -and $WhatIfPreference -and -not $ActivateHsm) {
 # ---------------------------------------------------------------- 4. HSM keys
 Step '4. HSM keys (RSA-HSM 3072, wrap/unwrap only)'
 if ($OperatorOid) {
-    # Creating keys needs data-plane rights; the administrator role does not necessarily include it. [?]
-    Grant-HsmRole -Assignee $OperatorOid -Role 'Managed HSM Crypto Officer' -Scope '/' -Why 'operator (key management; revoked with -RevokeOperatorGrants)'
+    # Creating/listing keys needs 'Managed HSM Crypto User'. 'Crypto Officer' does NOT: Microsoft documents it as role
+    # management plus purge/recover/export only, and the administrator role is not a key-management role either.
+    # Verified on the first live run (AccessDenied on keys/read/action with Administrator + Crypto Officer).
+    Grant-HsmRole -Assignee $OperatorOid -Role 'Managed HSM Crypto User' -Scope '/' -Why 'operator (key creation; removed by -RevokeOperatorGrants)' -PrincipalType User
 }
 foreach ($Key in $KekName, $StorageCmkName) {
     if (Invoke-Az keyvault key show --hsm-name $HsmName --name $Key -AllowFailure) { Done "key $Key exists"; continue }
@@ -284,7 +291,8 @@ if ($RevokeOperatorGrants -and $OperatorOid -and $Vault) {
     if ($PSCmdlet.ShouldProcess($VaultName, 'Remove operator Key Vault Secrets Officer')) {
         $null = Invoke-Az role assignment delete --assignee $OperatorOid --role 'Key Vault Secrets Officer' --scope $Vault.id -AllowFailure
         $null = Invoke-Az keyvault role assignment delete --hsm-name $HsmName --assignee-object-id $OperatorOid --role $Role --scope "/keys/$KekName" -AllowFailure
-        Done 'operator write/wrap grants removed (HSM Crypto Officer kept for key management; remove when done)'
+        $null = Invoke-Az keyvault role assignment delete --hsm-name $HsmName --assignee-object-id $OperatorOid --role 'Managed HSM Crypto User' --scope '/' -AllowFailure
+        Done 'operator write/wrap grants and key-creation role removed (Administrator stays)'
     }
 }
 

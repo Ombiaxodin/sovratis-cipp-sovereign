@@ -115,7 +115,7 @@ If 1 fails with HTTP 401/403 the audience or the role scope is wrong; with 400/4
 
 1. Managed HSM token audience and data-plane api-version used by the provider.
 2. Security Domain minimum custodians and quorum.
-3. Whether the administrator role alone can create keys (the script grants the operator Crypto Officer to be safe).
+3. ~~Whether the administrator role can create keys~~ Answered on the first live run: neither Administrator nor Crypto Officer can list or create keys (AccessDenied on `keys/read/action`). The operator needs **Managed HSM Crypto User**; the script grants and later removes it. Also: an activated HSM answers AccessDenied (not 'not activated') to a caller without key rights.
 4. az parameter names for the account-scoped table/queue key type at storage account creation.
 5. Storage CMK pointed at a Managed HSM key URI, and following the latest key version automatically.
 6. DNS suffixes of the target (DELOS) cloud versus the pinned Azure suffixes.
